@@ -357,6 +357,8 @@ class Voice(context: Context, private val onReady: () -> Unit = {}) {
             AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB"
             AudioDeviceInfo.TYPE_HEARING_AID -> "hearing aid"
             AudioDeviceInfo.TYPE_BUS -> "car audio"
+            // Android Auto takes the phone's audio to the car this way.
+            AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> "Android Auto (or screen casting)"
             else -> "device type ${device.type}"
         }
     }
