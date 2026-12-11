@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged|typeWindowsChanged"
+    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged|typeWindowsChanged|typeNotificationStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagEnableAccessibilityVolume"
     android:canRetrieveWindowContent="true"
@@ -11,4 +11,6 @@
      nah.meter sets; Uber changes the media and navigation volume around its offers.
      No packageNames filter: Uber draws offers as a pop-up over other apps, and the
      "windows changed" event for that pop-up carries no package name. The service itself
-     only ever reads text from Uber (com.ubercab.*) windows. -->
+     only ever reads text from Uber (com.ubercab.*) windows.
+     typeNotificationStateChanged: Uber's offer notification, which is what Android Auto shows on
+     the car screen when the phone shows no pop-up. Only Uber's notifications are read. -->

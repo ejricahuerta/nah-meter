@@ -253,6 +253,24 @@ object OfferParser {
         return name.trimEnd(',') to dropoff
     }
 
+    /** What a notification puts between pieces on one line: "$7.50 · 23 min (11.5 km) total". */
+    private val NOTIFICATION_SEPARATOR = Regex("""\s*[·•|]\s*""")
+
+    /**
+     * The lines of an Uber notification (its title, text, expanded text and the car screen's
+     * text, in that order), as card lines for [parse]: one piece per line, so a pay amount that
+     * shares a line with the trip ("$7.50 · 23 min (11.5 km) total") stands alone, and each line
+     * once (the expanded text repeats the short one). Notification text is exact, not OCR.
+     *
+     * Uber's offer notification is what Android Auto shows on the car screen. Its real wording
+     * isn't known yet: the reader logs every Uber notification so this can follow real text.
+     */
+    fun notificationCard(texts: List<String>): List<String> =
+        lines(texts).flatMap { it.split(NOTIFICATION_SEPARATOR) }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
     /**
      * Picks the offer card's lines out of a whole-screen OCR result: the trip line plus the
      * lines just above it (pay, "including estimated tip"), so map labels elsewhere are ignored.

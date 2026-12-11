@@ -607,4 +607,38 @@ class OfferParserTest {
         // Both at once (a screen changing over): no guess.
         assertEquals(null, OfferParser.onlineStatus(listOf("You're online", "GO")))
     }
+
+    // Uber's offer notification (what Android Auto shows on the car screen). Its real wording isn't
+    // known yet, so these are shapes, not real cases: replace them with lines from the diagnostics
+    // log ("Uber notification") once one is pasted.
+
+    @Test fun notificationWithPayAndTripOnOneLine() {
+        val card = OfferParser.notificationCard(listOf("Delivery", "\$7.50 · 23 min (11.5 km) total", "Pizza Nova · Finch Ave W, North York"))
+        assertEquals(listOf("Delivery", "\$7.50", "23 min (11.5 km) total", "Pizza Nova", "Finch Ave W, North York"), card)
+        val o = read(*card.toTypedArray())
+        assertEquals(BigDecimal("7.50"), o.pay)
+        assertEquals(23, o.minutes)
+        assertEquals("Pizza Nova", o.pickup)
+        assertEquals("Finch Ave W, North York", o.dropoff)
+    }
+
+    @Test fun notificationExpandedTextRepeatsTheShortOne() {
+        // Title, text, then the expanded text with the same line and more: each line once.
+        val card = OfferParser.notificationCard(
+            listOf("\$12.40 including estimated tip", "1 hr 1 min (14.6 km) total", "1 hr 1 min (14.6 km) total\nDelivery (2)"),
+        )
+        assertEquals(listOf("\$12.40 including estimated tip", "1 hr 1 min (14.6 km) total", "Delivery (2)"), card)
+        val o = read(*card.toTypedArray())
+        assertEquals(61, o.minutes)
+        assertEquals(2, o.orders)
+    }
+
+    @Test fun notificationWithoutTripIsNoOffer() {
+        assertEquals(ReadResult.NoOffer, OfferParser.parse(OfferParser.notificationCard(listOf("Uber", "You're online", "Finding trips"))))
+    }
+
+    @Test fun notificationWithTripButNoPayIsUnreadable() {
+        // Never a guess: an offer without a readable pay is can't read.
+        assertTrue(OfferParser.parse(OfferParser.notificationCard(listOf("New request • 23 min (11.5 km) total"))) is ReadResult.Unreadable)
+    }
 }

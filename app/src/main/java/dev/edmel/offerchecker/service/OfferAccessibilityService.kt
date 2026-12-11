@@ -1,7 +1,10 @@
 package dev.edmel.offerchecker.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
+import android.app.UiModeManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -85,6 +88,14 @@ class OfferAccessibilityService : AccessibilityService() {
     /** The last earnings figure read from Uber's map, waiting for the next read to agree ([onEarningsRead]). */
     private var pendingEarnings: BigDecimal? = null
 
+    /**
+     * The last offer said out loud (its key, when, and whether from Uber's notification), so the
+     * same offer seen both as a notification and as a card on the phone is said once.
+     */
+    private var announcedKey: String? = null
+    private var announcedAt = 0L
+    private var announcedByNotification = false
+
     override fun onServiceConnected() {
         CrashLog.install(this)
         OnlineClock.started(this)
@@ -123,6 +134,11 @@ class OfferAccessibilityService : AccessibilityService() {
         // disappearing anywhere triggers a scan, but only Uber's windows are ever read.
         if (!settings.readingEnabled) return
         val fromUber = isUberPackage(event.packageName)
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            // Only Uber's notifications: other apps' are never read.
+            if (fromUber) guarded("notification") { onUberNotification(event) }
+            return
+        }
         if (!fromUber && event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
         if (fromUber) ServiceState.uberEventsFlow.value++
         // Throttle bursts of events to one scan per ~100 ms.
@@ -247,6 +263,77 @@ class OfferAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * An Uber notification was posted. With Android Auto the offer is a notification on the car
+     * screen, and the phone may show no pop-up at all (screen off or locked), so the notification's
+     * own text is read and the verdict said. Every Uber notification goes in the diagnostics log,
+     * as its wording isn't known yet. No verdict card on the phone: there's no card to dock to, and
+     * if Uber's card is on screen the screen reader shows one (without saying it again).
+     */
+    private fun onUberNotification(event: AccessibilityEvent) {
+        val n = event.parcelableData as? Notification
+        val texts = (n?.let(::notificationTexts) ?: emptyList()) + event.text.mapNotNull { it?.toString() }
+        val card = OfferParser.notificationCard(texts)
+        if (card.isEmpty()) return
+        ReaderWatch.uberSeen(this)
+        logIfChanged(
+            "notification", "Uber notification",
+            listOfNotNull(if (inCarMode()) "phone in car mode (Android Auto)" else null) + card.take(MAX_LOG_LINES),
+        )
+        val read = OfferParser.parse(card)
+        if (read == ReadResult.NoOffer) return
+        val s = settings
+        val ctx = TripClock.scoreContext(this)
+        val evaluation = Scorer.evaluate(read, s.mainThresholds, ctx) ?: return
+        val offer = (read as? ReadResult.Read)?.offer
+        val key = offerKey(offer, card)
+        val now = SystemClock.elapsedRealtime()
+        // Already said: this notification posted again, or the same offer read from the phone's screen.
+        if (key == announcedKey && now - announcedAt < ANNOUNCED_MS) return
+        pendingStatus = OnlineState.ONLINE
+        statusSeen(OnlineState.ONLINE, "an offer notification")
+        val idle = when (s.idleMode) {
+            IdleMode.OFF -> null
+            IdleMode.COMPARE -> s.idleThresholds?.let { Scorer.evaluate(read, it, ctx) }
+            IdleMode.ON -> evaluation
+        }
+        ServiceState.log("Offer: ${NahCopy.word(evaluation.verdict)} (notification)", *offerDetails(evaluation, card, ctx, idle, s).toTypedArray())
+        onNewCard(evaluation, card, ctx, idle, key, fromNotification = true)
+    }
+
+    /** A notification's text: title, text, expanded text and lines, and what a car screen shows. */
+    private fun notificationTexts(n: Notification): List<String> {
+        val e = n.extras ?: return listOfNotNull(n.tickerText?.toString())
+        // Uber's extras can hold its own classes, which can't be unpacked here: take what reads.
+        fun text(key: String) = runCatching { e.getCharSequence(key) }.getOrNull()
+        val car = runCatching { e.getBundle(CAR_APP_EXTENSIONS) }.getOrNull()
+        val lines = runCatching { e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES) }.getOrNull().orEmpty()
+        val main = listOf(
+            text(Notification.EXTRA_TITLE_BIG) ?: text(Notification.EXTRA_TITLE),
+            text(Notification.EXTRA_TEXT),
+            text(Notification.EXTRA_BIG_TEXT),
+        )
+        val rest = listOf(
+            text(Notification.EXTRA_SUB_TEXT),
+            text(Notification.EXTRA_INFO_TEXT),
+            text(Notification.EXTRA_SUMMARY_TEXT),
+            runCatching { car?.getCharSequence(CAR_TITLE) }.getOrNull(),
+            runCatching { car?.getCharSequence(CAR_TEXT) }.getOrNull(),
+            n.tickerText,
+        )
+        return (main + lines.toList() + rest).mapNotNull { it?.toString() }
+    }
+
+    /** Android Auto puts the phone in car mode while it runs. */
+    private fun inCarMode(): Boolean = runCatching {
+        getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_CAR
+    }.getOrDefault(false)
+
+    /** What makes two reads the same offer: its numbers, or a grey read's trip lines. */
+    private fun offerKey(offer: Offer?, raw: List<String>): String =
+        offer?.let { "${it.pay}|${it.minutes}|${it.km}|${it.orders}|${it.addOn}" }
+            ?: "grey|${raw.filter(OfferParser::isTripLine)}"
+
     private fun handleRead(read: ReadResult, source: String) {
         val s = settings
         val ctx = TripClock.scoreContext(this)
@@ -267,8 +354,7 @@ class OfferAccessibilityService : AccessibilityService() {
             ReadResult.NoOffer -> emptyList()
         }
         val offer = (read as? ReadResult.Read)?.offer
-        val key = offer?.let { "${it.pay}|${it.minutes}|${it.km}|${it.orders}|${it.addOn}" }
-            ?: "grey|${raw.filter(OfferParser::isTripLine)}"
+        val key = offerKey(offer, raw)
         // Screenshots of the same card are re-read about once a second and text recognition
         // varies between them ($19.04 read as $9.04 on one). A screenshot read only counts once
         // the next one agrees, so a one-off misread never shows, nor replaces the verdict on
@@ -290,8 +376,17 @@ class OfferAccessibilityService : AccessibilityService() {
             IdleMode.COMPARE -> s.idleThresholds?.let { Scorer.evaluate(read, it, ctx) }
             IdleMode.ON -> evaluation
         }
+        // Said a moment ago from Uber's notification (Android Auto): show the card, don't say it
+        // again; and a grey read of it doesn't follow the notification's verdict with "can't read".
+        val saidFromNotification = announcedByNotification && now - announcedAt < ANNOUNCED_MS
+        if (saidFromNotification && offer == null) return
+        if (saidFromNotification && key == announcedKey) {
+            ServiceState.log("Offer card on screen ($source)", "already said from Uber's notification: ${NahCopy.word(evaluation.verdict)}")
+            guarded("verdict card") { showBadge(evaluation, idle) }
+            return
+        }
         ServiceState.log("Offer: ${NahCopy.word(evaluation.verdict)} ($source)", *offerDetails(evaluation, raw, ctx, idle, s).toTypedArray())
-        onNewCard(evaluation, raw, ctx, idle)
+        onNewCard(evaluation, raw, ctx, idle, key, fromNotification = false)
     }
 
     /**
@@ -481,14 +576,27 @@ class OfferAccessibilityService : AccessibilityService() {
         )
     }
 
-    /** [idle]: the idle-aware rules' verdict (the same as [e] when they're on); null when they're off. */
-    private fun onNewCard(e: Evaluation, raw: List<String>, ctx: ScoreContext, idle: Evaluation?) {
+    /** The verdict card docked above Uber's card, with the restaurant's flag and the compared verdict. */
+    private fun showBadge(e: Evaluation, idle: Evaluation?) {
         val s = settings
-        // The courier's own flag on this restaurant, if any: shown and said, never part of the verdict.
         val flag = flagFor(e.offer?.pickup, s.flaggedPlaces)?.flag
         // Compare: the new rules' verdict on a line under the card's own.
         val compare = idle?.takeIf { s.idleMode == IdleMode.COMPARE && e.verdict != Verdict.GREY }
-        guarded("verdict card") { badge.show(e, s.mainThresholds, s.compactBadge, cardTop ?: popupTop, flag, compare) }
+        badge.show(e, s.mainThresholds, s.compactBadge, cardTop ?: popupTop, flag, compare)
+    }
+
+    /**
+     * [idle]: the idle-aware rules' verdict (the same as [e] when they're on); null when they're off.
+     * [fromNotification]: read from Uber's notification, with no card on the phone to dock to.
+     */
+    private fun onNewCard(e: Evaluation, raw: List<String>, ctx: ScoreContext, idle: Evaluation?, key: String, fromNotification: Boolean) {
+        val s = settings
+        announcedKey = key
+        announcedAt = SystemClock.elapsedRealtime()
+        announcedByNotification = fromNotification
+        // The courier's own flag on this restaurant, if any: shown and said, never part of the verdict.
+        val flag = flagFor(e.offer?.pickup, s.flaggedPlaces)?.flag
+        if (!fromNotification) guarded("verdict card") { showBadge(e, idle) }
         if (s.vibration) runCatching { alerts.vibrate(e.verdict) }
         if (s.voice && e.verdict in s.voiceVerdicts) voice?.say(NahCopy.speechParts(e, s, flag), s)
         ServiceState.lastReadFlow.value = LastRead(System.currentTimeMillis(), e, raw)
@@ -573,5 +681,11 @@ class OfferAccessibilityService : AccessibilityService() {
         private val AFTER_CARD_MS = listOf(4_000L, 12_000L)
         private const val MAX_AFTER_LINES = 15
         private const val OCR_STUCK_MS = 10_000L
+        /** The same offer within this long (as a notification and as a card) is said once. */
+        private const val ANNOUNCED_MS = 90_000L
+        /** androidx.car.app's CarAppExtender: the title and text a car screen shows. */
+        private const val CAR_APP_EXTENSIONS = "androidx.car.app.EXTENSIONS"
+        private const val CAR_TITLE = "content_title"
+        private const val CAR_TEXT = "content_text"
     }
 }

@@ -21,7 +21,8 @@ screens (links in `README.md`). When they disagree with the code, ask before cha
 - **Never guess a verdict.** If a number can't be read, the result is `can't read.` (Verdict.GREY),
   never a best guess.
 - **Read only Uber's windows.** The accessibility service gets events from every app (it has to,
-  see below) but must only read text from `com.ubercab.*` windows (`isUberPackage`).
+  see below) but must only read text from `com.ubercab.*` windows and notifications
+  (`isUberPackage`).
 - **No secrets in the repo.** The signing keystore and its passwords live in GitHub Actions
   secrets only.
 
@@ -141,6 +142,19 @@ Kotlin packages are still `dev.edmel.offerchecker.*` (the old name); the `applic
 - **Uber hides the offer's text from accessibility.** The main path in practice is the screenshot
   reader: `takeScreenshot` (no recording prompt) cropped to Uber's windows, ML Kit text
   recognition, then `OfferParser.cardFromOcr`. It runs at most about once a second.
+- **Android Auto** (2026-12-11): the offer shows as a notification on the car screen, and the phone
+  may show no pop-up (screen off or locked). The service also takes notification events
+  (`typeNotificationStateChanged`) and reads Uber's only: title, text, expanded text and lines,
+  and the car screen's own title and text (CarAppExtender), through `OfferParser.notificationCard`
+  (splits "·", "•", "|", each line once) into `parse`. The verdict is said and logged as
+  "Offer: … (notification)"; there's no card on the phone to dock to, so no verdict card. If Uber's
+  card is on the phone too, the screen reader shows the verdict card but doesn't say the same offer
+  again within 90 s (`ANNOUNCED_MS`), nor follow it with a grey read. Every Uber notification is
+  logged ("Uber notification", with "phone in car mode (Android Auto)" when it is): the offer
+  notification's real wording isn't known yet, so the notification tests are shapes, not real
+  cases; replace them from a pasted log. Android only sends this event for a new notification
+  (not an update to one already posted); if offers turn out to be updates, a
+  NotificationListenerService (one more permission) is the next step.
 - Trip lines come as "23 min (11.5 km) total", "1 hr 1 min (14.6 km) total" and, on "Add a
   delivery" add-on cards, "+ 13 min (+ 3.5 km) total" with "+ $5.10": the add-on's numbers are what
   it adds, flagged `Offer.addOn`. "Delivery (3)" sets `Offer.orders`; a multi-order offer

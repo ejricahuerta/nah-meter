@@ -94,6 +94,9 @@ long as the signing secrets below are set, because every build is then signed wi
   `com.ubercab.driver`, any `com.ubercab.*`) through an Accessibility Service; only text
   inside the offer card is read. When Uber hides its text, the app reads a screenshot of
   Uber's windows with on-device text recognition (Android 11+).
+- Android Auto: when the offer comes as a notification on the car screen, nah.meter reads Uber's
+  notification and says the verdict (no verdict card, since the phone may show nothing). Only
+  Uber's notifications are read.
 - Floating badge (accessibility overlay: no "draw over apps" permission needed).
 - Four tabs: **Home** (a power button for reading on or off, today's offers, the delivery apps to
   open, your rules in one line), **History** (the offer log), **Rules** (which rate is strict, $/hr, $/km, max km,
